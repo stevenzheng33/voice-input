@@ -9,8 +9,6 @@ Windows 全局语音输入脚本
 """
 
 import threading
-import tempfile
-import wave
 import time
 
 import numpy as np
@@ -55,24 +53,14 @@ def transcribe_and_paste(audio_data: np.ndarray):
     try:
         print("⏳ 转录中...")
 
-        # 写入临时 WAV 文件（FunASR 接受文件路径或 numpy array）
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
-            tmp_path = tmp.name
-
-        with wave.open(tmp_path, "w") as wf:
-            wf.setnchannels(1)
-            wf.setsampwidth(2)  # int16 = 2 bytes
-            wf.setframerate(SAMPLE_RATE)
-            wf.writeframes((audio_data * 32767).astype(np.int16).tobytes())
-
+        # 直接传 numpy array，避免依赖 ffmpeg
         result = model.generate(
-            input=tmp_path,
+            input=audio_data,
+            cache={},
             language="auto",
             use_itn=True,       # 数字/标点反向归一化
+            fs=SAMPLE_RATE,
         )
-
-        import os
-        os.unlink(tmp_path)
 
         if result and result[0].get("text"):
             import re
