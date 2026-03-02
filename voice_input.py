@@ -29,8 +29,18 @@ model = AutoModel(
 )
 print("模型加载完成，按 X1（鼠标后退键）开始录音")
 
+# ── 设备列表（启动时打印，方便选择正确的麦克风） ─────────────────────────────
+print("\n可用录音设备：")
+for i, dev in enumerate(sd.query_devices()):
+    if dev["max_input_channels"] > 0:
+        print(f"  [{i}] {dev['name']}")
+print(f"当前默认：{sd.query_devices(kind='input')['name']}")
+print("如需指定设备，修改脚本中的 DEVICE = None 改为设备编号\n")
+
 # ── 全局状态 ─────────────────────────────────────────────────────────────────
 SAMPLE_RATE = 16000
+DEVICE = None          # None = 系统默认麦克风，改为设备编号可指定
+MIN_RMS = 0.002        # 音量阈值，低于此值不转录（过滤纯噪音）
 recording = False
 processing = False
 audio_chunks: list[np.ndarray] = []
@@ -135,6 +145,7 @@ def toggle_recording():
                 samplerate=SAMPLE_RATE,
                 channels=1,
                 dtype="float32",
+                device=DEVICE,
                 callback=audio_callback,
             )
             stream.start()
@@ -150,11 +161,16 @@ def toggle_recording():
 
             if audio_chunks:
                 audio_data = np.concatenate(audio_chunks, axis=0).flatten()
-                threading.Thread(
-                    target=transcribe_and_paste,
-                    args=(audio_data,),
-                    daemon=True,
-                ).start()
+                rms = float(np.sqrt(np.mean(audio_data ** 2)))
+                if rms < MIN_RMS:
+                    processing = False
+                    print(f"（音量太低 rms={rms:.4f}，跳过转录）")
+                else:
+                    threading.Thread(
+                        target=transcribe_and_paste,
+                        args=(audio_data,),
+                        daemon=True,
+                    ).start()
             else:
                 processing = False
                 print("（没有录到音频）")
