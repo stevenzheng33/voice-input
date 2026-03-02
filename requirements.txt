@@ -1,0 +1,6 @@
+funasr
+modelscope
+sounddevice
+numpy
+pynput
+pyperclip
