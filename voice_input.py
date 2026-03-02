@@ -5,11 +5,13 @@ Windows 全局语音输入脚本
 - 支持中英混合，模型常驻显存
 
 依赖安装：
-    pip install funasr modelscope sounddevice numpy pynput pyperclip
+    pip install funasr modelscope sounddevice numpy pynput pyperclip torchaudio
 """
 
+import re
 import threading
 import time
+import tkinter as tk
 
 import numpy as np
 import sounddevice as sd
@@ -30,13 +32,53 @@ print("模型加载完成，按 X1（鼠标后退键）开始录音")
 # ── 全局状态 ─────────────────────────────────────────────────────────────────
 SAMPLE_RATE = 16000
 recording = False
-processing = False          # 转录期间锁定，忽略 X1
+processing = False
 audio_chunks: list[np.ndarray] = []
 stream: sd.InputStream | None = None
 lock = threading.Lock()
 
-# ── 键盘控制器（用于模拟 Ctrl+V） ────────────────────────────────────────────
 kb = keyboard.Controller()
+
+
+# ── 悬浮状态窗口 ──────────────────────────────────────────────────────────────
+class StatusOverlay:
+    IDLE       = ("● Ready",      "#4caf50", "#1a1a1a")
+    RECORDING  = ("● REC",        "#f44336", "#1a0000")
+    PROCESSING = ("⏳ ...",        "#ff9800", "#1a1200")
+
+    def __init__(self):
+        self.root = tk.Tk()
+        self.root.overrideredirect(True)        # 无标题栏
+        self.root.attributes("-topmost", True)  # 始终置顶
+        self.root.attributes("-alpha", 0.88)
+
+        # 右下角，离边缘 12px
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        self.root.geometry(f"110x28+{sw - 122}+{sh - 72}")
+
+        self.label = tk.Label(
+            self.root, text="● Ready",
+            font=("Segoe UI", 10, "bold"),
+            fg="#4caf50", bg="#1a1a1a",
+            padx=10,
+        )
+        self.label.pack(fill=tk.BOTH, expand=True)
+        self.root.after(120, self._poll)
+
+    def _poll(self):
+        if processing:
+            text, fg, bg = self.PROCESSING
+        elif recording:
+            text, fg, bg = self.RECORDING
+        else:
+            text, fg, bg = self.IDLE
+
+        self.label.config(text=text, fg=fg, bg=bg)
+        self.root.after(120, self._poll)
+
+    def run(self):
+        self.root.mainloop()
 
 
 # ── 音频回调 ──────────────────────────────────────────────────────────────────
@@ -46,35 +88,26 @@ def audio_callback(indata: np.ndarray, frames: int, time_info, status):
     audio_chunks.append(indata.copy())
 
 
-# ── 转录与粘贴（在独立线程中运行，避免阻塞鼠标监听） ─────────────────────────
+# ── 转录与粘贴 ────────────────────────────────────────────────────────────────
 def transcribe_and_paste(audio_data: np.ndarray):
     global processing
 
     try:
         print("⏳ 转录中...")
 
-        # 直接传 numpy array，避免依赖 ffmpeg
         result = model.generate(
             input=audio_data,
             cache={},
             language="auto",
-            use_itn=True,       # 数字/标点反向归一化
+            use_itn=True,
             fs=SAMPLE_RATE,
         )
 
         if result and result[0].get("text"):
-            import re
-            text = result[0]["text"].strip()
-            # 去掉 SenseVoice 可能附加的情感标签，如 <|HAPPY|>、<|zh|> 等
-            text = re.sub(r"<\|[^|]+\|>", "", text).strip()
-
+            text = re.sub(r"<\|[^|]+\|>", "", result[0]["text"]).strip()
             print(f"✅ 识别结果：{text}")
             pyperclip.copy(text)
-
-            # 短暂等待确保目标窗口焦点稳定
             time.sleep(0.1)
-
-            # 模拟 Ctrl+V
             with kb.pressed(keyboard.Key.ctrl):
                 kb.press("v")
                 kb.release("v")
@@ -94,11 +127,9 @@ def toggle_recording():
 
     with lock:
         if processing:
-            # 转录期间忽略按键
             return
 
         if not recording:
-            # ── IDLE → RECORDING ──
             audio_chunks = []
             stream = sd.InputStream(
                 samplerate=SAMPLE_RATE,
@@ -111,7 +142,6 @@ def toggle_recording():
             print("🔴 录音中... 再按 X1 停止")
 
         else:
-            # ── RECORDING → 转录 ──
             stream.stop()
             stream.close()
             stream = None
@@ -120,28 +150,28 @@ def toggle_recording():
 
             if audio_chunks:
                 audio_data = np.concatenate(audio_chunks, axis=0).flatten()
-                t = threading.Thread(
+                threading.Thread(
                     target=transcribe_and_paste,
                     args=(audio_data,),
                     daemon=True,
-                )
-                t.start()
+                ).start()
             else:
                 processing = False
                 print("（没有录到音频）")
 
 
-# ── 鼠标监听 ──────────────────────────────────────────────────────────────────
+# ── 鼠标监听（在独立线程运行，主线程留给 tkinter） ────────────────────────────
 def on_click(x, y, button, pressed):
     if button == mouse.Button.x1 and pressed:
         toggle_recording()
 
+def start_listener():
+    with mouse.Listener(on_click=on_click) as listener:
+        listener.join()
+
 
 # ── 主入口 ────────────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    print("监听鼠标 X1 键中，按 Ctrl+C 退出")
-    with mouse.Listener(on_click=on_click) as listener:
-        try:
-            listener.join()
-        except KeyboardInterrupt:
-            print("\n已退出")
+    threading.Thread(target=start_listener, daemon=True).start()
+    print("监听鼠标 X1 键中，关闭悬浮窗退出")
+    StatusOverlay().run()
